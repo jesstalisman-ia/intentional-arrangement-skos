@@ -546,22 +546,37 @@ function toJsonLd(model, opts){
 // ============================================================================
 function csvCell(s){ s = String(s == null ? "" : s); return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }
 function modelToGrid(model){
-  const cols = ["id","uri","prefLabel","altLabel","hiddenLabel","definition","scopeNote",
-    "changeNote","historyNote","editorialNote","example","notation",
-    "broader","related","exactMatch","closeMatch","broadMatch","narrowMatch","relatedMatch","artifacts","topConcept",
-    "deprecated","isReplacedBy"];
-  const fmt = arr => (arr || []).map(l => l.lang ? l.val + "@" + l.lang : l.val).join(" | ");
-  const fmtArt = arr => (arr || []).map(a => (a.title || "(untitled)") + " [" + (a.type || "link") + "] " + (a.url || "")).join(" | ");
+  // Text fields get one column per language in use, "prefLabel@nl", "prefLabel@en",
+  // "altLabel@nl", with no "@tag" on the cells, so a multilingual vocabulary
+  // round-trips through a spreadsheet with its languages side by side (#155). The
+  // scheme's language comes first, then the others A-Z; every text field has at
+  // least its default-language column, so a monolingual export keeps one shape.
+  // A literal with no tag lands in a bare column and takes the import language
+  // when read back.
+  const LIT = [["prefLabel","pref"],["altLabel","alt"],["hiddenLabel","hidden"],["definition","definition"],["scopeNote","scopeNote"],
+    ["changeNote","changeNote"],["historyNote","historyNote"],["editorialNote","editorialNote"],["example","example"]];
   const ids = model.order && model.order.length ? model.order : Object.keys(model.concepts);
+  const dl = canonLangTag(model.defaultLang || (model.scheme && model.scheme.lang) || "en");
+  const tagOf = l => canonLangTag(l.lang || "");
+  const langsOf = {};
+  for (const [, f] of LIT) langsOf[f] = new Set([dl]);
+  for (const id of ids){ const c = model.concepts[id]; if (!c) continue;
+    for (const [, f] of LIT) for (const l of (c[f] || [])) if (l && l.val && String(l.val).trim()) langsOf[f].add(tagOf(l)); }
+  const byLang = (a, b) => a === dl ? -1 : b === dl ? 1 : a === "" ? 1 : b === "" ? -1 : a.localeCompare(b);
+  const litCols = [];
+  for (const [name, f] of LIT) for (const lg of Array.from(langsOf[f]).sort(byLang)) litCols.push({ header: lg ? name + "@" + lg : name, f, lg });
+  const fmt = (arr, lg) => (arr || []).filter(l => l && l.val && tagOf(l) === lg).map(l => l.val).join(" | ");
+  const fmtArt = arr => (arr || []).map(a => (a.title || "(untitled)") + " [" + (a.type || "link") + "] " + (a.url || "")).join(" | ");
+  const cols = ["id","uri"].concat(litCols.map(k => k.header),
+    ["notation","broader","related","exactMatch","closeMatch","broadMatch","narrowMatch","relatedMatch","artifacts","topConcept","deprecated","isReplacedBy"]);
   const grid = [cols];
   for (const id of ids){
     const c = model.concepts[id]; if (!c) continue;
-    grid.push([ id, conceptRes(model, id), fmt(c.pref), fmt(c.alt), fmt(c.hidden), fmt(c.definition), fmt(c.scopeNote),
-      fmt(c.changeNote), fmt(c.historyNote), fmt(c.editorialNote), fmt(c.example),
-      c.notation || "", (c.broader || []).join(" | "), (c.related || []).join(" | "),
-      (c.exactMatch || []).join(" | "), (c.closeMatch || []).join(" | "), (c.broadMatch || []).join(" | "),
-      (c.narrowMatch || []).join(" | "), (c.relatedMatch || []).join(" | "), fmtArt(c.artifacts), c.top ? "yes" : "",
-      c.deprecated ? "yes" : "", (c.isReplacedBy || []).join(" | ") ]);
+    grid.push([ id, conceptRes(model, id) ].concat(litCols.map(k => fmt(c[k.f], k.lg)),
+      [ c.notation || "", (c.broader || []).join(" | "), (c.related || []).join(" | "),
+        (c.exactMatch || []).join(" | "), (c.closeMatch || []).join(" | "), (c.broadMatch || []).join(" | "),
+        (c.narrowMatch || []).join(" | "), (c.relatedMatch || []).join(" | "), fmtArt(c.artifacts), c.top ? "yes" : "",
+        c.deprecated ? "yes" : "", (c.isReplacedBy || []).join(" | ") ]));
   }
   return grid;
 }
@@ -698,8 +713,7 @@ function coreUniqueLocalIn(store, base){ base = base || "x"; let id = base, k = 
 
 function gridToModel(grid, opts){
   if (!grid || !grid.length) throw new Error("empty spreadsheet");
-  const norm = h => String(h).trim().toLowerCase().replace(/[\s_]+/g, "");
-  const headers = grid[0].map(norm);
+  const norm = h => String(h).trim().toLowerCase().replace(/[\s_]+/g, "").replace(/^skos:/, "");
   const alias = {
     id:"id", uri:"uri",
     preflabel:"pref", label:"pref", term:"pref", name:"pref",
@@ -719,9 +733,42 @@ function gridToModel(grid, opts){
     isreplacedby:"isReplacedBy", replacedby:"isReplacedBy", replacement:"isReplacedBy", successor:"isReplacedBy",
     lang:"lang", language:"lang", languagetag:"lang", "@lang":"lang", locale:"lang"
   };
-  const colOf = {};
-  headers.forEach((h, i) => { const k = alias[h]; if (k !== undefined && colOf[k] === undefined) colOf[k] = i; });
-  if (colOf.pref === undefined && colOf.id === undefined)
+  // Text columns, the labels and the notes, may take a language tag in the header:
+  // "prefLabel@nl", "altLabel@en", "definition@de". One column per language, the
+  // convention Sparna xls2rdf and VocBench Sheet2RDF also read. The header tag
+  // stamps every value in the column; a cell's own "@tag" still wins (#155).
+  // Several columns may share a field (one per language, or the same language
+  // twice): their values are appended. Repeated single-valued columns keep the
+  // first, as before. A tag on a non-text column, or a tag that is not BCP 47,
+  // is an error that quotes the header rather than a column dropped in silence.
+  const LIT_FIELDS = new Set(["pref","alt","hidden","definition","scopeNote","changeNote","historyNote","editorialNote","example"]);
+  const colOf = {};      // single-valued columns -> column index
+  const litCols = {};    // text field -> [{ i, lang, header }] in header order
+  const ignored = [];    // headers that matched nothing, for the import summary
+  grid[0].forEach((raw, i) => {
+    const text = String(raw == null ? "" : raw).trim(); if (!text) return;
+    let k = alias[norm(text)], lang = "";
+    if (k === undefined){
+      const at = text.lastIndexOf("@");
+      if (at > 0){
+        const bk = alias[norm(text.slice(0, at))], tag = text.slice(at + 1).trim();
+        if (bk !== undefined){
+          if (!LIT_FIELDS.has(bk))
+            throw new Error(`Column "${text}" cannot take a language tag: ` + (bk === "notation"
+              ? "skos:notation is a typed literal, a code rather than text in a language."
+              : bk === "lang" ? "the lang column is the tag itself." : "it contains identifiers or concept references, not text.")
+              + ` Use the plain header "${text.slice(0, at).trim()}".`);
+          if (!LANG_RE.test(tag))
+            throw new Error(`Column "${text}": "${tag}" is not a BCP 47 language tag. Use a code such as nl, en-GB or zh-Hant.`);
+          k = bk; lang = canonLangTag(tag);
+        }
+      }
+      if (k === undefined){ ignored.push(text); return; }
+    }
+    if (LIT_FIELDS.has(k)) (litCols[k] = litCols[k] || []).push({ i, lang, header: text });
+    else if (colOf[k] === undefined) colOf[k] = i;
+  });
+  if (!litCols.pref && colOf.id === undefined)
     throw new Error("Spreadsheet needs a prefLabel (or id) column. Download the CSV template for the expected columns.");
   const model = (typeof newModel === "function") ? newModel() : coreNewModel();
   const uniq = (typeof uniqueLocalIn === "function") ? uniqueLocalIn : coreUniqueLocalIn;
@@ -735,9 +782,19 @@ function gridToModel(grid, opts){
   const cell = (r, k) => colOf[k] === undefined ? "" : (r[colOf[k]] !== undefined ? String(r[colOf[k]]) : "");
   const splitText = v => String(v || "").split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
   const splitRef  = v => String(v || "").split(/\s*[|;]\s*|\r?\n/).map(s => s.trim()).filter(Boolean);
-  // A cell may carry its own BCP-47 tag ("term@nl", "woord@nl-BE", "名@zh-Hans"); otherwise
-  // it takes the row's lang column, else the import default.
-  const toLit = (v, lg) => { const m = /^(.*?)@([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)$/.exec(v); return m ? { val: m[1].trim(), lang: canonLangTag(m[2]) } : { val: v, lang: canonLangTag(lg || dl) }; };
+  // Language, most specific first: a cell's own BCP-47 tag ("term@nl", "woord@nl-BE",
+  // "名@zh-Hans"), else the column header's tag, else the row's lang column, else the
+  // import default. A cell tag that contradicts its column header is counted for the
+  // import summary: it is almost always a slip.
+  const overrides = { n: 0, example: "" };
+  const toLit = (v, colLang, rowLang, header) => {
+    const m = /^(.*?)@([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*)$/.exec(v);
+    if (!m) return { val: v, lang: canonLangTag(colLang || rowLang || dl) };
+    const lg = canonLangTag(m[2]);
+    if (colLang && lg !== colLang){ overrides.n++; if (!overrides.example) overrides.example = `"${v}" under ${header}`; }
+    return { val: m[1].trim(), lang: lg };
+  };
+  const lits = (r, k, rowLang) => { const out = []; for (const c of (litCols[k] || [])){ const raw = r[c.i] !== undefined ? String(r[c.i]) : ""; for (const v of splitText(raw)) out.push(toLit(v, c.lang, rowLang, c.header)); } return out; };
   const slug = s => (String(s||"").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60)) || "concept";
   const labelToId = {};
   const pending = [];
@@ -746,21 +803,14 @@ function gridToModel(grid, opts){
     if (!r || r.every(x => String(x).trim() === "")) continue;
     let rawId = cell(r, "id").trim().replace(/[^A-Za-z0-9_.-]/g, "-").replace(/^-+|-+$/g, "");
     rawId = canonUuid(rawId) || rawId;   // normalize a pasted UUID id to RFC 9562 canonical dashed lowercase
-    const prefVals = splitText(cell(r, "pref"));
+    const rowLang = cell(r, "lang").trim() || dl;   // per-row language for untagged columns (else the import default)
+    const prefLits = lits(r, "pref", rowLang);
     if (!rawId){ const uri = cell(r, "uri").trim(); if (uri) rawId = canonUuid(uri) || (uri.split(/[\/#]/).filter(Boolean).pop() || "").replace(/[^A-Za-z0-9_.-]/g, "-"); }
-    if (!rawId) rawId = slug(prefVals[0] || "concept");
+    if (!rawId) rawId = slug(prefLits.length ? prefLits[0].val : "concept");   // from the label text, without its "@tag"
     const id = uniq(model.concepts, rawId);
     const cpt = emptyConcept(id);
-    const rowLang = cell(r, "lang").trim() || dl;   // per-row language override (else the import default)
-    prefVals.forEach(v => cpt.pref.push(toLit(v, rowLang)));
-    splitText(cell(r, "alt")).forEach(v => cpt.alt.push(toLit(v, rowLang)));
-    splitText(cell(r, "hidden")).forEach(v => cpt.hidden.push(toLit(v, rowLang)));
-    splitText(cell(r, "definition")).forEach(v => cpt.definition.push(toLit(v, rowLang)));
-    splitText(cell(r, "scopeNote")).forEach(v => cpt.scopeNote.push(toLit(v, rowLang)));
-    splitText(cell(r, "changeNote")).forEach(v => cpt.changeNote.push(toLit(v, rowLang)));
-    splitText(cell(r, "historyNote")).forEach(v => cpt.historyNote.push(toLit(v, rowLang)));
-    splitText(cell(r, "editorialNote")).forEach(v => cpt.editorialNote.push(toLit(v, rowLang)));
-    splitText(cell(r, "example")).forEach(v => cpt.example.push(toLit(v, rowLang)));
+    cpt.pref.push(...prefLits);
+    for (const k of ["alt","hidden","definition","scopeNote","changeNote","historyNote","editorialNote","example"]) cpt[k].push(...lits(r, k, rowLang));
     const nota = cell(r, "notation").trim(); if (nota) cpt.notation = nota;
     ["exactMatch","closeMatch","broadMatch","narrowMatch","relatedMatch"].forEach(k => splitRef(cell(r, k)).forEach(v => cpt[k].push(v)));
     const topv = cell(r, "top").trim().toLowerCase(); if (["yes","y","true","1","x","top"].includes(topv)) cpt.top = true;
@@ -788,6 +838,8 @@ function gridToModel(grid, opts){
   }
   for (const id of model.order){ const cpt = model.concepts[id]; if (!cpt.broader.length) cpt.top = true; }
   model._importStubs = stubs;
+  model._importIgnored = ignored;       // unrecognised headers, for the import summary
+  model._importOverrides = overrides;   // cell tags that contradicted their column header
   return model;
 }
 function csvToModel(text, opts){ return gridToModel(parseCsvText(text), opts); }
@@ -1266,6 +1318,22 @@ function validate(model){
       else if (altSet.has(dnorm(l)))
         push("error", "overlapLabel", "Overlapping labels",
           `"${l.val}" is both an alternative and hidden label. SKOS requires prefLabel, altLabel and hiddenLabel to be pairwise disjoint.`, id);
+    }
+    // 4b an alternative or hidden label in a language with no preferred label in that
+    // language. Legal SKOS: S14 caps preferred labels at one per language and demands
+    // none. ISO 25964 reads a non-preferred term as pointing at the preferred term of
+    // its own language, so a reader in that language sees a synonym with no term to
+    // prefer. One finding per language per concept; the wide spreadsheet layout
+    // (#155) makes this easy to produce by filling a few cells of a new column.
+    if (prefs.length){
+      const prefLangs = new Set(prefs.map(l => (l.lang || "").toLowerCase())), flagged = new Set();
+      for (const kind of ["alt", "hidden"]) for (const l of (c[kind] || [])){
+        const lg = (l.lang || "").toLowerCase();
+        if (!lg || !l.val || !l.val.trim() || prefLangs.has(lg) || flagged.has(lg)) continue;
+        flagged.add(lg);
+        push("info", "labelLangNoPref", "Label in a language with no preferred label",
+          `"${l.val}" is tagged "${l.lang}" but the concept has no skos:prefLabel in that language. SKOS allows it; a reader in that language sees a synonym with no preferred term.`, id);
+      }
     }
 
     for (const l of prefs){ const key = norm(l); if (!prefIndex.has(key)) prefIndex.set(key, []); prefIndex.get(key).push(id); }
