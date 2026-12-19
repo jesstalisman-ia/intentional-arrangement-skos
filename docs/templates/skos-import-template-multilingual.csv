@@ -1,0 +1,5 @@
+id,prefLabel@nl,prefLabel@en,altLabel@nl,altLabel@en,definition@nl,definition@en,broader,topConcept
+animals,Dieren,Animals,,,Levende wezens in deze verzameling.,Living creatures in this collection.,,yes
+dog,Hond,Dog,Huishond,Canine | Hound,Een gedomesticeerde hondachtige.,A domesticated canine.,animals,
+cat,Kat,Cat,Huiskat,Feline,Een gedomesticeerde katachtige.,A domesticated feline.,animals,
+puppy,Puppy,Puppy,Pup,,Een jonge hond.,A young dog.,dog,
