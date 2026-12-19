@@ -962,7 +962,7 @@
           <button class="btn sm primary" id="xwGo">⬇ Download</button>
         </div>
         <div class="subtle" id="xwExpSummary" style="font-size:11.5px;padding:2px 0 0"></div>
-        <div class="xw-hint subtle"><b>v0.20.0</b> · Align concepts across two taxonomies with SKOS mapping properties to build a federated <b>thesaurus</b>. Auto-match proposes links from identical/near labels; confirm or add your own, then export the crosswalk or the full thesaurus — the <b>Mappings only</b> scope also exports <b>SSSOM/TSV</b>, the mapping-interchange standard. Mappings are stored on the source concepts, so they also flow into normal RDF export. Mapping to an <b>external vocabulary</b> (SKOS itself, Schema.org, Dublin Core…)? Add it on the concept — Build tab → <b>External mappings</b> — where you can type a full IRI or a term like <code>skos:Concept</code>.</div>
+        <div class="xw-hint subtle"><b>v0.21.0</b> · Align concepts across two taxonomies with SKOS mapping properties to build a federated <b>thesaurus</b>. Auto-match proposes links from identical/near labels; confirm or add your own, then export the crosswalk or the full thesaurus — the <b>Mappings only</b> scope also exports <b>SSSOM/TSV</b>, the mapping-interchange standard. Mappings are stored on the source concepts, so they also flow into normal RDF export. Mapping to an <b>external vocabulary</b> (SKOS itself, Schema.org, Dublin Core…)? Add it on the concept — Build tab → <b>External mappings</b> — where you can type a full IRI or a term like <code>skos:Concept</code>.</div>
         <div class="xw-status subtle" id="xwStatus"></div>
       </div>
 
@@ -1275,7 +1275,7 @@
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 10px">
         <label style="font-size:13px">Spreadsheet label language:</label>
         <span id="importLangBox"></span>
-        <span class="subtle" style="font-size:11px">Applies to CSV/Excel labels with no tag. <b>BCP&nbsp;47 / ISO&nbsp;639</b> (e.g. <code>nl</code>, <code>nl-BE</code>). Tag any single cell as <code>term@nl</code>, or add a <code>lang</code> column per row.</span>
+        <span class="subtle" style="font-size:11px">Applies to CSV/Excel labels with no tag. <b>BCP&nbsp;47 / ISO&nbsp;639</b> (e.g. <code>nl</code>, <code>nl-BE</code>). Tag a whole column in its header (<code>prefLabel@nl</code>, <code>altLabel@en</code>), a single cell as <code>term@nl</code>, or add a <code>lang</code> column per row.</span>
       </div>
       <textarea id="importText" placeholder="Paste Turtle / RDF-XML / JSON-LD / RDF-JSON, or CSV (prefLabel,broader,altLabel,definition …)"></textarea>
       <fieldset style="border:1px solid var(--line,#e3e6ea);border-radius:10px;padding:10px 12px;margin:12px 0 0">
@@ -3458,6 +3458,7 @@ const CHECK_DOC={
   multiPrefLabel:"SKOS S14: a resource has no more than one prefLabel per language tag.",
   emptyLabel:"Labels must not be empty.", missingLang:"Labels should carry an xml:lang tag (qSKOS: Omitted/Invalid Language Tags).",
   badLang:"Language tags should be well-formed BCP-47.", noteNoLang:"Documentation literals should be language-tagged.",
+  labelLangNoPref:"An alternative or hidden label in a language with no preferred label in that language. SKOS allows it; ISO 25964 reads a non-preferred term as pointing at the preferred term of its own language.",
   overlapLabel:"qSKOS Overlapping/Disjoint Labels: pref, alt and hidden label sets are pairwise disjoint.",
   conceptIsScheme:"skos:Concept and skos:ConceptScheme are disjoint classes — one URI cannot be both.",
   conceptIsCollection:"skos:Collection is disjoint with skos:Concept.",
@@ -3824,7 +3825,11 @@ $('#importGo').onclick=()=>{
       if(nK||nP){ m.onto=onto; if(onto.base && (nK+nP)>=nC){ m.base=onto.base; if(onto.prefix) m.prefix=onto.prefix; } }
       if(!m.order) m.order=Object.keys(m.concepts);
     }
-    const stub = m._importStubs ? ` · +${m._importStubs} parent stub${m._importStubs===1?"":"s"}` : "";
+    let stub = m._importStubs ? ` · +${m._importStubs} parent stub${m._importStubs===1?"":"s"}` : "";
+    if(isCsv){   // spreadsheet-only notes: headers nothing matched, and cell tags that overrode their column's language (#155)
+      const ig=m._importIgnored||[]; if(ig.length) stub+=` · ⚠ ${ig.length} column${ig.length===1?"":"s"} skipped: ${ig.slice(0,3).join(", ")}${ig.length>3?", …":""}`;
+      const ov=m._importOverrides; if(ov&&ov.n) stub+=` · ⚠ ${ov.n} cell tag${ov.n===1?"":"s"} override${ov.n===1?"s":""} the column language (${ov.example})`;
+    }
     markIngested(m);   // stamp created/issued/modified + creator on every ingested concept
 
     if(dest==="merge"){

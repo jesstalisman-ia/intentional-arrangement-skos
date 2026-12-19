@@ -1,4 +1,4 @@
-// Engine regression tests for app/core.js — the reports in issues #128 to #135.
+// Engine regression tests for app/core.js — the reports in issues #128 to #135, #144 and #155.
 // Runs under Node (node tools/test_core.js) and inside the editor page (fetch + eval, see tools/smoke.py).
 (function (root) {
   "use strict";
@@ -128,6 +128,43 @@
     check("lang: a stored tag that is not canonical is a warning", repL.includes("langTagCase"), repL.slice(0, 300));
     check("lang: EN and en are one language in the one-preferred-label check", repL.includes("multiPrefLabel"), repL.slice(0, 300));
   } catch (e) { fails.push("exception in lang: " + e.message); lines.push("EXCEPTION lang " + e.message); }
+  // #155 each language in its own column: header tags on text columns, on import and export
+  try {
+    const g = (hdr, ...rows) => Core.gridToModel([hdr].concat(rows), { defaultLang: "nl" });
+    const w = g(["prefLabel@nl","altLabel@nl","prefLabel@en","definition@nl"], ["Hond","Huishond | Kanis","Dog","Gedomesticeerde hondachtige."]);
+    const h = w.concepts[w.order[0]];
+    check("#155 a header tag stamps every value in its column", JSON.stringify(h.pref) === JSON.stringify([{ val: "Hond", lang: "nl" }, { val: "Dog", lang: "en" }]) && h.alt.length === 2 && h.alt.every(l => l.lang === "nl") && h.definition[0].lang === "nl", h);
+    check("#155 the id slug comes from the label text, not the tagged cell", w.order[0] === "hond", w.order);
+    const p = g(["id","skos:prefLabel@NL","Pref Label@en","Alt Label@EN"], ["x","Hond","Dog","Canine | Hound"]);
+    check("#155 skos: prefix, spaces and tag case in a header are normalised", p.concepts.x.pref[0].lang === "nl" && p.concepts.x.pref[1].lang === "en" && p.concepts.x.alt.length === 2 && p.concepts.x.alt[1].lang === "en", p.concepts.x);
+    const r = g(["prefLabel@nl","prefLabel@en","definition","lang"], ["Hond","Dog","A domesticated canine.","en"]);
+    const rc = r.concepts[r.order[0]];
+    check("#155 a header tag beats the lang column, which still governs untagged columns", rc.pref[0].lang === "nl" && rc.pref[1].lang === "en" && rc.definition[0].lang === "en", rc);
+    const o = g(["prefLabel@nl","altLabel@nl"], ["Hond@en","Huishond"]);
+    check("#155 a cell tag beats its column header and is counted", o.concepts[o.order[0]].pref[0].lang === "en" && o._importOverrides.n === 1 && /Hond@en/.test(o._importOverrides.example), o._importOverrides);
+    const d = g(["prefLabel@nl","altLabel@nl","altLabel@nl"], ["Hond","Huishond","Kanis"]);
+    check("#155 two columns with the same field and language merge", d.concepts.hond.alt.map(l => l.val).join("|") === "Huishond|Kanis", d.concepts.hond.alt);
+    const err = hdr => { try { g(hdr, ["a","b"]); return ""; } catch (e) { return e.message; } };
+    check("#155 a tag on notation is refused with the header quoted", /notation@nl/.test(err(["prefLabel","notation@nl"])) && /typed literal/.test(err(["prefLabel","notation@nl"])), err(["prefLabel","notation@nl"]));
+    check("#155 a tag on a reference column is refused", /broader@nl/.test(err(["prefLabel","broader@nl"])), err(["prefLabel","broader@nl"]));
+    check("#155 a header tag that is not BCP 47 is refused", /dutch/.test(err(["prefLabel@dutch","altLabel"])) && /BCP 47/.test(err(["prefLabel@dutch","altLabel"])), err(["prefLabel@dutch","altLabel"]));
+    const u = g(["prefLabel","colour"], ["Hond","rood"]);
+    check("#155 an unrecognised header is reported, not dropped in silence", u._importIgnored.length === 1 && u._importIgnored[0] === "colour", u._importIgnored);
+    check("#155 the @lang header alias still works", g(["prefLabel","@lang"], ["Dog","en"]).concepts.dog.pref[0].lang === "en");
+    const csv = Core.toCsv(w), hdr = csv.split(/\r?\n/)[0].split(","), row1 = csv.split(/\r?\n/)[1];
+    check("#155 export writes one column per language, scheme language first", hdr.indexOf("prefLabel@nl") > 0 && hdr.indexOf("prefLabel@en") === hdr.indexOf("prefLabel@nl") + 1 && hdr.includes("altLabel@nl") && hdr.includes("definition@nl") && !hdr.includes("prefLabel"), hdr);
+    check("#155 export cells have no @tag", !/@(nl|en)/.test(row1), row1);
+    const back = Core.csvToModel(csv, { defaultLang: "nl" }), bc = back.concepts[back.order[0]];
+    check("#155 a multilingual vocabulary round-trips through CSV", JSON.stringify(bc.pref) === JSON.stringify(h.pref) && JSON.stringify(bc.alt) === JSON.stringify(h.alt) && JSON.stringify(bc.definition) === JSON.stringify(h.definition), bc);
+    const mono = mk("http://ex.org/t/", "t"); add(mono, "a", "Alpha");
+    const mh = Core.toCsv(mono).split(/\r?\n/)[0].split(",");
+    check("#155 a monolingual export keeps one column per field, tagged with the scheme language", mh.includes("prefLabel@en") && mh.includes("altLabel@en") && mh.filter(x => /^prefLabel/.test(x)).length === 1, mh);
+    const v = mk("http://ex.org/t/", "t"); add(v, "a", "Dog"); v.concepts.a.alt = [{ val: "Hund", lang: "de" }, { val: "Köter", lang: "de" }, { val: "Hound", lang: "en" }];
+    const vtxt = JSON.stringify(Core.validate(v));
+    check("#155 an altLabel in a language with no prefLabel is one info finding per language", (vtxt.match(/labelLangNoPref/g) || []).length === 1 && /Hund/.test(vtxt), vtxt.slice(0, 300));
+    v.concepts.a.pref.push({ val: "Hund", lang: "de" }); v.concepts.a.alt = [{ val: "Köter", lang: "de" }, { val: "Hound", lang: "en" }];
+    check("#155 no such finding once that language has a prefLabel", !/labelLangNoPref/.test(JSON.stringify(Core.validate(v))));
+  } catch (e) { fails.push("exception in #155: " + e.message); lines.push("EXCEPTION #155 " + e.message); }
   const summary = lines.join("\n") + "\n\n" + (fails.length ? "FAILURES: " + fails.join(" | ") : "ALL PASS (" + lines.length + " checks)");
   if (isNode) { console.log(summary); process.exit(fails.length ? 1 : 0); }
   root.__coreTestResult = { fails, lines, summary };
